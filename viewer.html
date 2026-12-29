@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LAN Screen Cast — Просмотр (Компак 2)</title>
+  <style>
+    :root {
+      --bg: #080a0f;
+      --panel: rgba(18, 22, 32, 0.88);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef2f8;
+      --muted: #9aa4b8;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+
+    video,
+    .mjpeg-view {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: none;
+      cursor: default;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    video.live,
+    .mjpeg-view.live {
+      display: block;
+    }
+
+    video.cover,
+    .mjpeg-view.cover {
+      object-fit: cover;
+    }
+
+    .topbar {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      max-width: calc(100vw - 24px);
+    }
+
+    .topbar.hidden-ui {
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -10px);
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+
+    .dot.live {
+      background: var(--ok);
+      box-shadow: 0 0 10px rgba(34, 197, 94, 0.8);
+    }
+
+    .status-text {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .sep {
+      width: 1px;
+      height: 16px;
+      background: var(--border);
+    }
+
+    .stats {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .ip-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.14);
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      border: none;
+    }
+
+    .ip-pill:hover {
+      background: rgba(59, 130, 246, 0.26);
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      padding: 10px 16px;
+      font-size: 14px;
+      width: 100%;
+    }
+
+    .btn-primary:hover {
+      background: #2563eb;
+    }
+
+    .waiting-card,
+    .auth-card {
+      width: 100%;
+      max-width: 540px;
+      padding: 28px;
+      border-radius: 18px;
+      background: #121620;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      margin: 16px;
+    }
+
+    .auth-card {
+      max-width: 380px;
+    }
+
+    .waiting-card.hidden,
+    .auth-card.hidden {
+      display: none;
+    }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      margin: 0 auto 16px;
+      border: 3px solid rgba(59, 130, 246, 0.22);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+
+    .sub {
+      margin: 0 0 18px;
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .ip-box {
+      background: #0b0e15;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+
+    .ip-box.remote {
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.06);
+    }
+
+    .ip-box.hidden {
+      display: none;
+    }
+
+    .ip-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .ip-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .ip-big {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 16px;
+      font-weight: 700;
+      color: #60a5fa;
+      word-break: break-all;
+    }
+
+    .ip-big.green {
+      color: #4ade80;
+      font-size: 14px;
+    }
+
+    .key-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+
+    .key-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 16px;
+      font-weight: 700;
+      color: #fbbf24;
+      letter-spacing: 0.06em;
+    }
+
+    .steps {
+      text-align: left;
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.6;
+      margin: 14px 0 0;
+      padding-left: 20px;
+    }
+
+    .auth-input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0b0e15;
+      color: #fff;
+      font-size: 15px;
+      text-align: center;
+      margin-bottom: 12px;
+      outline: none;
+    }
+
+    .auth-input:focus {
+      border-color: var(--accent);
+    }
+
+    .auth-err {
+      color: #f87171;
+      font-size: 12px;
+      min-height: 16px;
+      margin: 8px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar" id="topbar">
+    <span class="dot" id="topDot"></span>
+    <span class="status-text" id="topStatus">Ожидание трансляции</span>
+    <span class="sep"></span>
+    <span class="stats" id="statsText">—</span>
+    <button class="ip-pill" id="topIpBtn" title="Нажмите, чтобы скопировать адрес">…</button>
+    <button class="btn" id="fitBtn" title="Переключить масштаб">Вписать</button>
+    <button class="btn" id="fsBtn" title="Полный экран (или двойной клик по видео)">На весь экран</button>
+  </div>
+
+  <main class="stage" id="stage">
+    <video id="remoteVideo" autoplay playsinline muted></video>
+    <img id="mjpegView" class="mjpeg-view" alt="Экран Компак 1">
+
+    <section class="auth-card hidden" id="authCard">
+      <h1>Доступ защищён паролем</h1>
+      <p class="sub">Введите пароль доступа, который показан в окне приёмника (или в файле <code>password.txt</code>).</p>
+      <input type="password" id="authInput" class="auth-input" placeholder="Пароль доступа" autocomplete="off">
+      <button type="button" id="authBtn" class="btn btn-primary">Войти и смотреть</button>
+      <p class="auth-err" id="authErr"></p>
+    </section>
+
+    <section class="waiting-card" id="waitingCard">
+      <div class="spinner"></div>
+      <h1 id="waitTitle">Ожидание трансляции с Компак 1</h1>
+      <p class="sub" id="waitSub">Экран появится автоматически — работает и в локальной сети, и извне.</p>
+
+      <div class="ip-box">
+        <div class="ip-label">Локальная сеть (LAN):</div>
+        <div class="ip-list" id="ipList">Определение IP...</div>
+      </div>
+
+      <div class="ip-box remote hidden" id="remoteBox">
+        <div class="ip-label">Доступ извне (Интернет / HTTPS-туннель):</div>
+        <div class="ip-list" id="remoteUrlList"></div>
+        <div class="key-row hidden" id="keyRow">
+          <span>Пароль:</span>
+          <span class="key-val" id="keyVal"></span>
+          <button class="btn" id="copyKeyBtn">Копировать</button>
+        </div>
+      </div>
+
+      <ol class="steps">
+        <li>На Компак 1 откройте расширение <strong>LAN Screen Cast</strong> в Chrome.</li>
+        <li>Вставьте локальный адрес (в одной сети) <strong>или</strong> внешний адрес + пароль (извне).</li>
+        <li>Нажмите <strong>«Начать трансляцию экрана»</strong> → выберите <strong>Весь экран</strong>.</li>
+      </ol>
+    </section>
+  </main>
+
+  <script>
+    const REMOTE_ICE_SERVERS = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' }
+    ];
+
+    const remoteVideo = document.getElementById('remoteVideo');
+    const mjpegView = document.getElementById('mjpegView');
+    const waitingCard = document.getElementById('waitingCard');
+    const authCard = document.getElementById('authCard');
+    const authInput = document.getElementById('authInput');
+    const authBtn = document.getElementById('authBtn');
+    const authErr = document.getElementById('authErr');
+    const waitTitle = document.getElementById('waitTitle');
+    const waitSub = document.getElementById('waitSub');
+    const ipListEl = document.getElementById('ipList');
+    const remoteBox = document.getElementById('remoteBox');
+    const remoteUrlList = document.getElementById('remoteUrlList');
+    const keyRow = document.getElementById('keyRow');
+    const keyVal = document.getElementById('keyVal');
+    const copyKeyBtn = document.getElementById('copyKeyBtn');
+    const topbar = document.getElementById('topbar');
+    const topDot = document.getElementById('topDot');
+    const topStatus = document.getElementById('topStatus');
+    const statsText = document.getElementById('statsText');
+    const topIpBtn = document.getElementById('topIpBtn');
+    const fitBtn = document.getElementById('fitBtn');
+    const fsBtn = document.getElementById('fsBtn');
+    const stage = document.getElementById('stage');
+
+    function randomId(prefix) {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      return prefix + '_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function isPrivateHost(host) {
+      const h = (host || '').toLowerCase();
+      if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+      if (h.startsWith('192.168.') || h.startsWith('10.') || h.endsWith('.local')) return true;
+      if (h.startsWith('172.')) {
+        const n = Number(h.split('.')[1]);
+        return n >= 16 && n <= 31;
+      }
+      return false;
+    }
+
+    let accessKey = localStorage.getItem('lan_screen_cast_key') || '';
+    let isAuthenticated = false;
+    let viewerId = randomId('v');
+    let supportsMjpegStream = true;
+    let activeMode = 'none'; // 'none' | 'webrtc' | 'mjpeg'
+    let pc = null;
+    let currentSessionId = null;
+    let currentMjpegSession = null;
+    let currentMjpegSource = 'standalone';
+    let mjpegPollRunning = false;
+    let mjpegStats = null;
+    let lastSenderCandId = 0;
+    let remoteDescSet = false;
+    let pendingCandidates = [];
+    let pollTimer = null;
+    let infoTimer = null;
+    let uiHideTimer = null;
+    let prevBytesRecv = 0;
+    let prevStatsTime = 0;
+    let primaryAddress = location.host;
+
+    function apiHeaders(extra = {}) {
+      const h = Object.assign({ 'ngrok-skip-browser-warning': '1' }, extra);
+      if (accessKey) h['X-Access-Key'] = accessKey;
+      return h;
+    }
+
+    function withKeyParam(url) {
+      if (!accessKey) return url;
+      const sep = url.includes('?') ? '&' : '?';
+      return url + sep + 'key=' + encodeURIComponent(accessKey);
+    }
+
+    function copyText(text, btn) {
+      navigator.clipboard?.writeText(text).then(() => {
+        if (!btn) return;
+        const old = btn.textContent;
+        btn.textContent = 'Скопировано!';
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      }).catch(() => {});
+    }
+
+    function showAuthScreen(errText = '') {
+      isAuthenticated = false;
+      closePc();
+      stopMjpegView();
+      activeMode = 'none';
+      remoteVideo.classList.remove('live');
+      mjpegView.classList.remove('live');
+      waitingCard.classList.add('hidden');
+      authCard.classList.remove('hidden');
+      topbar.classList.remove('hidden-ui');
+      topDot.className = 'dot';
+      topStatus.textContent = 'Требуется пароль';
+      authErr.textContent = errText;
+      authInput.focus();
+    }
+
+    function renderAddressRow(container, text, green = false) {
+      const row = document.createElement('div');
+      row.className = 'ip-big' + (green ? ' green' : '');
+      const span = document.createElement('span');
+      span.textContent = text;
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.textContent = 'Копировать';
+      btn.onclick = () => copyText(text, btn);
+      row.appendChild(span);
+      row.appendChild(btn);
+      container.appendChild(row);
+    }
+
+    async function loadServerInfo() {
+      try {
+        const res = await fetch('/api/info', { cache: 'no-store', headers: apiHeaders() });
+        const info = await res.json();
+        supportsMjpegStream = info.supportsMjpegStream !== false;
+
+        if (info.authRequired && !info.authenticated) {
+          showAuthScreen(accessKey ? 'Неверный пароль. Попробуйте снова.' : '');
+          return false;
+        }
+
+        isAuthenticated = true;
+        authCard.classList.add('hidden');
+        if (!isAnyLive()) waitingCard.classList.remove('hidden');
+
+        const isPublicOrigin = !isPrivateHost(location.hostname);
+        const addrs = [];
+        if (info.hostname && !isPublicOrigin) {
+          addrs.push(`${info.hostname}.local:${info.port}`);
+        }
+        if (info.ips && info.ips.length > 0 && !isPublicOrigin) {
+          info.ips.forEach((ip) => addrs.push(`${ip}:${info.port}`));
+        }
+        if (addrs.length === 0) addrs.push(location.origin);
+
+        const externalUrl = info.tunnelUrl || (isPublicOrigin ? location.origin : null);
+        primaryAddress = externalUrl || addrs[0];
+        topIpBtn.textContent = externalUrl ? externalUrl.replace(/^https?:\/\//, '') : addrs[0];
+        topIpBtn.onclick = () => copyText(primaryAddress, topIpBtn);
+
+        ipListEl.innerHTML = '';
+        addrs.forEach((addr) => renderAddressRow(ipListEl, addr, false));
+
+        if (externalUrl || info.accessKey) {
+          remoteBox.classList.remove('hidden');
+          remoteUrlList.innerHTML = '';
+          if (externalUrl) {
+            renderAddressRow(remoteUrlList, externalUrl, true);
+          } else {
+            const p = document.createElement('div');
+            p.style.fontSize = '12px';
+            p.style.color = '#9aa4b8';
+            p.textContent = 'Ожидание внешнего адреса туннеля...';
+            remoteUrlList.appendChild(p);
+          }
+
+          if (info.accessKey) {
+            keyRow.classList.remove('hidden');
+            keyVal.textContent = info.accessKey;
+            copyKeyBtn.onclick = () => copyText(info.accessKey, copyKeyBtn);
+          } else {
+            keyRow.classList.add('hidden');
+          }
+        } else {
+          remoteBox.classList.add('hidden');
+        }
+
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function isAnyLive() {
+      return activeMode !== 'none';
+    }
+
+    function setLiveUi(mode, statusLabel) {
+      activeMode = mode;
+      const live = mode !== 'none';
+      topDot.className = 'dot' + (live ? ' live' : '');
+      topStatus.textContent = statusLabel;
+      remoteVideo.classList.toggle('live', mode === 'webrtc');
+      mjpegView.classList.toggle('live', mode === 'mjpeg');
+      if (isAuthenticated) {
+        waitingCard.classList.toggle('hidden', live);
+      }
+
+      if (live) {
+        scheduleUiAutoHide();
+      } else {
+        topbar.classList.remove('hidden-ui');
+        clearTimeout(uiHideTimer);
+        statsText.textContent = '—';
+      }
+    }
+
+    function scheduleUiAutoHide() {
+      clearTimeout(uiHideTimer);
+      topbar.classList.remove('hidden-ui');
+      if (isAnyLive()) {
+        uiHideTimer = setTimeout(() => {
+          if (isAnyLive()) {
+            topbar.classList.add('hidden-ui');
+          }
+        }, 3000);
+      }
+    }
+
+    document.addEventListener('mousemove', () => {
+      if (isAnyLive()) scheduleUiAutoHide();
+    });
+
+    fitBtn.addEventListener('click', () => {
+      const isCover = remoteVideo.classList.toggle('cover');
+      mjpegView.classList.toggle('cover', isCover);
+      fitBtn.textContent = isCover ? 'Заполнить' : 'Вписать';
+    });
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        stage.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    fsBtn.addEventListener('click', toggleFullscreen);
+    remoteVideo.addEventListener('dblclick', toggleFullscreen);
+    mjpegView.addEventListener('dblclick', toggleFullscreen);
+    document.addEventListener('fullscreenchange', () => {
+      fsBtn.textContent = document.fullscreenElement ? 'Выйти' : 'На весь экран';
+    });
+
+    async function postJson(path, body) {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body)
+      });
+      if (res.status === 401) {
+        showAuthScreen('Сессия требует пароль доступа.');
+        throw new Error('auth_required');
+      }
+      return res.json().catch(() => ({}));
+    }
+
+    function stopMjpegView() {
+      currentMjpegSession = null;
+      mjpegPollRunning = false;
+      mjpegStats = null;
+      if (mjpegView.src) {
+        mjpegView.removeAttribute('src');
+      }
+    }
+
+    function startMjpegPollingFallback(sessionId) {
+      mjpegPollRunning = true;
+      const tick = async () => {
+        if (!mjpegPollRunning || currentMjpegSession !== sessionId) return;
+        try {
+          const res = await fetch(withKeyParam('/api/stream/frame.jpg?t=' + Date.now()), {
+            cache: 'no-store',
+            headers: apiHeaders()
+          });
+          if (res.status === 200) {
+            const blob = await res.blob();
+            const objUrl = URL.createObjectURL(blob);
+            const prev = mjpegView.dataset.blobUrl;
+            mjpegView.dataset.blobUrl = objUrl;
+            mjpegView.src = objUrl;
+            if (prev) URL.revokeObjectURL(prev);
+          }
+        } catch {}
+        if (mjpegPollRunning && currentMjpegSession === sessionId) {
+          setTimeout(tick, 45);
+        }
+      };
+      tick();
+    }
+
+    function startMjpegView(sessionId, source) {
+      closePc();
+      currentMjpegSession = sessionId;
+      currentMjpegSource = source || 'standalone';
+      const label = currentMjpegSource === 'chrome-relay'
+        ? 'В эфире (HTTPS-реле)'
+        : 'В эфире (без браузера)';
+      setLiveUi('mjpeg', label);
+      if (supportsMjpegStream) {
+        mjpegView.src = withKeyParam('/api/stream/mjpeg?s=' + encodeURIComponent(sessionId) + '&t=' + Date.now());
+      } else {
+        startMjpegPollingFallback(sessionId);
+      }
+    }
+
+    function closePc() {
+      if (pc) {
+        try {
+          pc.ontrack = null;
+          pc.onicecandidate = null;
+          pc.onconnectionstatechange = null;
+          pc.close();
+        } catch {}
+        pc = null;
+      }
+      currentSessionId = null;
+      lastSenderCandId = 0;
+      remoteDescSet = false;
+      pendingCandidates = [];
+      remoteVideo.srcObject = null;
+      prevBytesRecv = 0;
+      prevStatsTime = 0;
+    }
+
+    async function registerViewer() {
+      closePc();
+      viewerId = randomId('v');
+      lastSenderCandId = 0;
+      await postJson('/api/viewer/register', { viewerId });
+    }
+
+    async function handleOffer(offer) {
+      stopMjpegView();
+      closePc();
+      currentSessionId = offer.sessionId;
+      const useStun = Boolean(offer.remote) || !isPrivateHost(location.hostname);
+
+      waitTitle.textContent = 'Подключение к Компак 1...';
+      waitSub.textContent = useStun
+        ? 'Устанавливается WebRTC-соединение через интернет (STUN)...'
+        : 'Устанавливается прямое WebRTC-соединение по локальной сети...';
+      topStatus.textContent = 'Подключение...';
+
+      pc = new RTCPeerConnection({
+        iceServers: useStun ? REMOTE_ICE_SERVERS : []
+      });
+
+      pc.ontrack = (event) => {
+        const stream = event.streams && event.streams[0]
+          ? event.streams[0]
+          : new MediaStream([event.track]);
+        remoteVideo.srcObject = stream;
+        remoteVideo.play().catch(() => {});
+        setLiveUi('webrtc', useStun ? 'В эфире (Интернет)' : 'В эфире (LAN)');
+      };
+
+      pc.onicecandidate = (event) => {
+        if (!event.candidate || !currentSessionId) return;
+        postJson('/api/viewer/candidate', {
+          viewerId,
+          sessionId: currentSessionId,
+          candidate: event.candidate.toJSON()
+        }).catch(() => {});
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (!pc) return;
+        const st = pc.connectionState;
+        if (st === 'connected') {
+          setLiveUi('webrtc', useStun ? 'В эфире (Интернет)' : 'В эфире (LAN)');
+        } else if (st === 'disconnected') {
+          topDot.className = 'dot';
+          topStatus.textContent = 'Переподключение...';
+        } else if (st === 'failed') {
+          setLiveUi('none', 'Переподключение...');
+          waitTitle.textContent = 'Соединение прервалось';
+          waitSub.textContent = 'Автоматическое переподключение к Компак 1...';
+          setTimeout(() => {
+            if (isAuthenticated) registerViewer().catch(() => {});
+          }, 1500);
+        }
+      };
+
+      await pc.setRemoteDescription(new RTCSessionDescription({
+        type: offer.type,
+        sdp: offer.sdp
+      }));
+      remoteDescSet = true;
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      await postJson('/api/viewer/answer', {
+        viewerId,
+        sessionId: currentSessionId,
+        answer: {
+          type: pc.localDescription.type,
+          sdp: pc.localDescription.sdp
+        }
+      });
+
+      while (pendingCandidates.length > 0) {
+        const cand = pendingCandidates.shift();
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(cand));
+        } catch {}
+      }
+    }
+
+    async function pollLoop() {
+      if (!isAuthenticated) return;
+      try {
+        const qs = new URLSearchParams({
+          viewerId,
+          afterCandId: String(lastSenderCandId)
+        });
+        const res = await fetch(`/api/viewer/poll?${qs.toString()}`, {
+          cache: 'no-store',
+          headers: apiHeaders()
+        });
+        if (res.status === 401) {
+          showAuthScreen('Требуется пароль доступа.');
+          return;
+        }
+        const data = await res.json();
+
+        // Priority 1: Active MJPEG / HTTPS relay stream if no WebRTC is live yet OR explicitly active
+        if (data.mjpegActive && data.mjpegSessionId && (!data.senderActive || !(pc && pc.connectionState === 'connected'))) {
+          mjpegStats = data.mjpegStats || null;
+          if (activeMode !== 'mjpeg' || currentMjpegSession !== data.mjpegSessionId) {
+            startMjpegView(data.mjpegSessionId, data.mjpegSource);
+          }
+          pollTimer = setTimeout(pollLoop, 1200);
+          return;
+        }
+
+        // Priority 2: Chrome Extension WebRTC stream
+        if (data.senderActive) {
+          if (activeMode === 'mjpeg') stopMjpegView();
+
+          if (data.offer && data.offer.sessionId !== currentSessionId) {
+            lastSenderCandId = 0;
+            await handleOffer(data.offer);
+          }
+
+          if (Array.isArray(data.candidates) && data.candidates.length > 0) {
+            for (const item of data.candidates) {
+              if (item.id > lastSenderCandId) lastSenderCandId = item.id;
+              if (item.sessionId !== currentSessionId) continue;
+              if (pc && remoteDescSet) {
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(item.candidate));
+                } catch {}
+              } else {
+                pendingCandidates.push(item.candidate);
+              }
+            }
+          }
+
+          const isConnected = pc && pc.connectionState === 'connected';
+          pollTimer = setTimeout(pollLoop, isConnected ? 1500 : 250);
+          return;
+        }
+
+        if (pc || activeMode === 'webrtc') {
+          closePc();
+        }
+
+        if (activeMode !== 'none') {
+          stopMjpegView();
+          setLiveUi('none', 'Ожидание трансляции');
+          waitTitle.textContent = 'Ожидание трансляции с Компак 1';
+          waitSub.textContent = 'Экран появится автоматически — работает и в локальной сети, и извне.';
+        }
+        pollTimer = setTimeout(pollLoop, 600);
+      } catch {
+        pollTimer = setTimeout(pollLoop, 1500);
+      }
+    }
+
+    setInterval(async () => {
+      if (activeMode === 'mjpeg') {
+        const resStr = (mjpegView.naturalWidth && mjpegView.naturalHeight)
+          ? `${mjpegView.naturalWidth}×${mjpegView.naturalHeight}`
+          : '';
+        const fpsStr = mjpegStats && mjpegStats.fps ? `${mjpegStats.fps} fps` : '';
+        const mbpsStr = mjpegStats && mjpegStats.mbps ? `${mjpegStats.mbps} Мбит/с` : '';
+        statsText.textContent = [resStr, fpsStr, mbpsStr].filter(Boolean).join(' • ') || 'В эфире';
+        return;
+      }
+
+      if (activeMode !== 'webrtc' || !pc || pc.connectionState !== 'connected') return;
+      try {
+        const stats = await pc.getStats();
+        let resStr = '';
+        let fps = '';
+        let mbpsStr = '';
+        let rtt = '';
+
+        if (remoteVideo.videoWidth && remoteVideo.videoHeight) {
+          resStr = `${remoteVideo.videoWidth}×${remoteVideo.videoHeight}`;
+        }
+
+        stats.forEach((report) => {
+          if (report.type === 'inbound-rtp' && report.kind === 'video') {
+            if (typeof report.framesPerSecond === 'number') {
+              fps = `${Math.round(report.framesPerSecond)} fps`;
+            }
+            const now = report.timestamp;
+            if (prevStatsTime > 0 && now > prevStatsTime && typeof report.bytesReceived === 'number') {
+              const deltaBytes = report.bytesReceived - prevBytesRecv;
+              const deltaSec = (now - prevStatsTime) / 1000;
+              if (deltaSec > 0 && deltaBytes >= 0) {
+                mbpsStr = `${((deltaBytes * 8) / deltaSec / 1_000_000).toFixed(1)} Мбит/с`;
+              }
+            }
+            prevBytesRecv = report.bytesReceived || 0;
+            prevStatsTime = now;
+          }
+          if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated) {
+            if (typeof report.currentRoundTripTime === 'number') {
+              rtt = `${Math.round(report.currentRoundTripTime * 1000)} мс`;
+            }
+          }
+        });
+
+        statsText.textContent = [resStr, fps, mbpsStr, rtt].filter(Boolean).join(' • ') || 'В эфире';
+      } catch {}
+    }, 1500);
+
+    async function tryUnlockAndStart() {
+      accessKey = authInput.value.trim();
+      localStorage.setItem('lan_screen_cast_key', accessKey);
+      authErr.textContent = 'Проверка...';
+      const ok = await loadServerInfo();
+      if (ok) {
+        await registerViewer();
+        clearTimeout(pollTimer);
+        pollLoop();
+      }
+    }
+
+    authBtn.addEventListener('click', tryUnlockAndStart);
+    authInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') tryUnlockAndStart();
+    });
+
+    (async () => {
+      const ok = await loadServerInfo();
+      if (ok) {
+        await registerViewer();
+        pollLoop();
+      }
+      // Refresh server info while idle so newly started tunnel URL appears automatically
+      infoTimer = setInterval(() => {
+        if (isAuthenticated && !isAnyLive()) loadServerInfo();
+      }, 3000);
+    })();
+  </script>
+</body>
+</html>
