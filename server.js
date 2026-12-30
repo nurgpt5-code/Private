@@ -22,36 +22,50 @@ const MJPEG_TIMEOUT_MS = 6000;
 const MAX_CANDIDATES = 200;
 const MJPEG_BOUNDARY = 'lan_screen_cast_frame';
 
-const state = {
-  tunnelUrl: String(process.env.TUNNEL_URL || '').trim() || null,
+let globalTunnelUrl = String(process.env.TUNNEL_URL || '').trim() || null;
+const rooms = new Map();
 
-  // WebRTC (Chrome extension) signaling state
-  viewerId: null,
-  viewerSeenAt: 0,
-  senderSessionId: null,
-  senderSeenAt: 0,
-  senderIp: null,
-  serverLanIpForSender: null,
-  offer: null,
-  answer: null,
-  senderCandidates: [],
-  viewerCandidates: [],
-  nextCandId: 1,
+function sanitizeRoom(raw) {
+  const cleaned = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!cleaned) return 'default';
+  return cleaned.slice(0, 32);
+}
 
-  // MJPEG / HTTPS relay stream state (standalone app OR Chrome extension CGNAT fallback)
-  mjpegSessionId: null,
-  mjpegSeenAt: 0,
-  mjpegSenderIp: null,
-  mjpegSource: 'standalone',
-  mjpegFrame: null,
-  mjpegFrameId: 0,
-  mjpegClients: new Set(),
-  mjpegWindowFrames: 0,
-  mjpegWindowBytes: 0,
-  mjpegWindowStart: Date.now(),
-  mjpegFps: 0,
-  mjpegMbps: 0
-};
+function getRoom(roomName) {
+  const key = sanitizeRoom(roomName);
+  let room = rooms.get(key);
+  if (!room) {
+    room = {
+      name: key,
+      viewerId: null,
+      viewerSeenAt: 0,
+      senderSessionId: null,
+      senderSeenAt: 0,
+      senderIp: null,
+      serverLanIpForSender: null,
+      offer: null,
+      answer: null,
+      senderCandidates: [],
+      viewerCandidates: [],
+      nextCandId: 1,
+
+      mjpegSessionId: null,
+      mjpegSeenAt: 0,
+      mjpegSenderIp: null,
+      mjpegSource: 'standalone',
+      mjpegFrame: null,
+      mjpegFrameId: 0,
+      mjpegClients: new Set(),
+      mjpegWindowFrames: 0,
+      mjpegWindowBytes: 0,
+      mjpegWindowStart: Date.now(),
+      mjpegFps: 0,
+      mjpegMbps: 0
+    };
+    rooms.set(key, room);
+  }
+  return room;
+}
 
 function cleanIp(addr) {
   if (!addr) return null;
@@ -143,10 +157,10 @@ function synthesizeIpv4Candidate(candidateObj, ipv4) {
   return Object.assign({}, candidateObj, { candidate: rewritten });
 }
 
-function pushCandidate(list, sessionId, viewerId, candidateObj, fallbackIpv4) {
+function pushCandidate(room, list, sessionId, viewerId, candidateObj, fallbackIpv4) {
   if (!candidateObj || !candidateObj.candidate) return;
   list.push({
-    id: state.nextCandId++,
+    id: room.nextCandId++,
     sessionId,
     viewerId,
     candidate: candidateObj
@@ -156,7 +170,7 @@ function pushCandidate(list, sessionId, viewerId, candidateObj, fallbackIpv4) {
     const direct = synthesizeIpv4Candidate(candidateObj, fallbackIpv4);
     if (direct) {
       list.push({
-        id: state.nextCandId++,
+        id: room.nextCandId++,
         sessionId,
         viewerId,
         candidate: direct
@@ -211,17 +225,17 @@ async function readJsonBody(req) {
   return JSON.parse(buf.toString('utf8'));
 }
 
-function recordSenderNetwork(req) {
+function recordSenderNetwork(room, req) {
   if (isProxiedRequest(req)) {
     const fwd = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    state.senderIp = fwd || null;
-    state.serverLanIpForSender = null;
+    room.senderIp = fwd || null;
+    room.serverLanIpForSender = null;
     return;
   }
   const remoteIp = cleanIp(req.socket.remoteAddress);
   const localIp = cleanIp(req.socket.localAddress);
-  if (isIpv4(remoteIp)) state.senderIp = remoteIp;
-  if (isIpv4(localIp)) state.serverLanIpForSender = localIp;
+  if (isIpv4(remoteIp)) room.senderIp = remoteIp;
+  if (isIpv4(localIp)) room.serverLanIpForSender = localIp;
 }
 
 function writeMjpegFrameToClient(res, frameBuf) {
@@ -237,13 +251,28 @@ function writeMjpegFrameToClient(res, frameBuf) {
   res.write('\r\n');
 }
 
-function closeAllMjpegClients() {
-  for (const clientRes of state.mjpegClients) {
+function closeAllMjpegClients(room) {
+  for (const clientRes of room.mjpegClients) {
     try {
       clientRes.end();
     } catch {}
   }
-  state.mjpegClients.clear();
+  room.mjpegClients.clear();
+}
+
+function serveViewerHtml(res) {
+  fs.readFile(VIEWER_HTML_PATH, (err, content) => {
+    if (err) {
+      sendJson(res, 500, { error: 'viewer.html not found' });
+      return;
+    }
+    setCorsHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': content.length
+    });
+    res.end(content);
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -258,20 +287,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Static viewer page (HTML itself is safe to serve; API calls require ACCESS_KEY when enabled)
-  if (req.method === 'GET' && (pathname === '/' || pathname === '/viewer.html')) {
-    fs.readFile(VIEWER_HTML_PATH, (err, content) => {
-      if (err) {
-        sendJson(res, 500, { error: 'viewer.html not found' });
-        return;
-      }
-      setCorsHeaders(res);
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': content.length
-      });
-      res.end(content);
-    });
+  // Static viewer page for /, /viewer.html, /lan, /out, or any custom /<room>
+  if (
+    req.method === 'GET' &&
+    (pathname === '/' ||
+      pathname === '/viewer.html' ||
+      (!pathname.startsWith('/api/') && /^\/[a-zA-Z0-9_-]{1,32}\/?$/.test(pathname)))
+  ) {
+    serveViewerHtml(res);
     return;
   }
 
@@ -282,44 +305,49 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await readJsonBody(req);
-      state.tunnelUrl = body.tunnelUrl ? String(body.tunnelUrl).trim() : null;
-      sendJson(res, 200, { ok: true, tunnelUrl: state.tunnelUrl });
+      globalTunnelUrl = body.tunnelUrl ? String(body.tunnelUrl).trim() : null;
+      sendJson(res, 200, { ok: true, tunnelUrl: globalTunnelUrl });
     } catch {
       sendJson(res, 400, { error: 'invalid json' });
     }
     return;
   }
 
-  // Public info check (only leaks IPs / tunnel URL when authorized; password only shown on direct localhost)
+  const roomParam = parsedUrl.searchParams.get('room') || 'default';
+  const room = getRoom(roomParam);
+
+  // Public info check (only returns details when authorized)
   if (req.method === 'GET' && pathname === '/api/info') {
     const authed = isAuthorized(req, parsedUrl);
     if (!authed) {
       return sendJson(res, 200, {
         ok: true,
+        room: room.name,
         authRequired: Boolean(ACCESS_KEY),
         authenticated: false,
         supportsMjpegStream: true
       });
     }
-    const viewerActive = Boolean(state.viewerId && (now - state.viewerSeenAt) < TIMEOUT_MS);
-    const senderActive = Boolean(state.senderSessionId && (now - state.senderSeenAt) < TIMEOUT_MS);
-    const mjpegActive = Boolean(state.mjpegSessionId && (now - state.mjpegSeenAt) < MJPEG_TIMEOUT_MS);
+    const viewerActive = Boolean(room.viewerId && (now - room.viewerSeenAt) < TIMEOUT_MS);
+    const senderActive = Boolean(room.senderSessionId && (now - room.senderSeenAt) < TIMEOUT_MS);
+    const mjpegActive = Boolean(room.mjpegSessionId && (now - room.mjpegSeenAt) < MJPEG_TIMEOUT_MS);
     const localDirect = isDirectLocalhost(req);
 
     sendJson(res, 200, {
       ok: true,
+      room: room.name,
       authRequired: Boolean(ACCESS_KEY),
       authenticated: true,
       port: PORT,
       hostname: os.hostname(),
       ips: getLanIps(),
-      tunnelUrl: state.tunnelUrl,
+      tunnelUrl: globalTunnelUrl,
       accessKey: localDirect && ACCESS_KEY ? ACCESS_KEY : null,
       supportsMjpegStream: true,
       viewerActive,
       senderActive,
       mjpegActive,
-      senderIp: senderActive ? state.senderIp : (mjpegActive ? state.mjpegSenderIp : null)
+      senderIp: senderActive ? room.senderIp : (mjpegActive ? room.mjpegSenderIp : null)
     });
     return;
   }
@@ -338,31 +366,31 @@ const server = http.createServer(async (req, res) => {
       }
       const sid = String(req.headers['x-session-id'] || parsedUrl.searchParams.get('sessionId') || 'standalone');
       const src = String(req.headers['x-stream-source'] || parsedUrl.searchParams.get('source') || 'standalone');
-      state.mjpegSessionId = sid;
-      state.mjpegSeenAt = now;
-      state.mjpegSource = src;
-      state.mjpegSenderIp = isProxiedRequest(req)
+      room.mjpegSessionId = sid;
+      room.mjpegSeenAt = now;
+      room.mjpegSource = src;
+      room.mjpegSenderIp = isProxiedRequest(req)
         ? String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim()
         : cleanIp(req.socket.remoteAddress);
-      state.mjpegFrame = frameBuf;
-      state.mjpegFrameId++;
+      room.mjpegFrame = frameBuf;
+      room.mjpegFrameId++;
 
-      state.mjpegWindowFrames++;
-      state.mjpegWindowBytes += frameBuf.length;
-      const elapsedMs = now - state.mjpegWindowStart;
+      room.mjpegWindowFrames++;
+      room.mjpegWindowBytes += frameBuf.length;
+      const elapsedMs = now - room.mjpegWindowStart;
       if (elapsedMs >= 1000) {
-        state.mjpegFps = Math.round((state.mjpegWindowFrames * 1000) / elapsedMs);
-        state.mjpegMbps = Number(((state.mjpegWindowBytes * 8) / (elapsedMs / 1000) / 1_000_000).toFixed(1));
-        state.mjpegWindowFrames = 0;
-        state.mjpegWindowBytes = 0;
-        state.mjpegWindowStart = now;
+        room.mjpegFps = Math.round((room.mjpegWindowFrames * 1000) / elapsedMs);
+        room.mjpegMbps = Number(((room.mjpegWindowBytes * 8) / (elapsedMs / 1000) / 1_000_000).toFixed(1));
+        room.mjpegWindowFrames = 0;
+        room.mjpegWindowBytes = 0;
+        room.mjpegWindowStart = now;
       }
 
-      for (const clientRes of state.mjpegClients) {
+      for (const clientRes of room.mjpegClients) {
         writeMjpegFrameToClient(clientRes, frameBuf);
       }
 
-      sendJson(res, 200, { ok: true, id: state.mjpegFrameId });
+      sendJson(res, 200, { ok: true, id: room.mjpegFrameId });
     } catch (err) {
       sendJson(res, 400, { error: String(err.message || err) });
     }
@@ -370,12 +398,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && pathname === '/api/stream/stop') {
-    state.mjpegSessionId = null;
-    state.mjpegSeenAt = 0;
-    state.mjpegFrame = null;
-    state.mjpegFps = 0;
-    state.mjpegMbps = 0;
-    closeAllMjpegClients();
+    room.mjpegSessionId = null;
+    room.mjpegSeenAt = 0;
+    room.mjpegFrame = null;
+    room.mjpegFps = 0;
+    room.mjpegMbps = 0;
+    closeAllMjpegClients(room);
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -389,20 +417,20 @@ const server = http.createServer(async (req, res) => {
       'Connection': 'keep-alive'
     });
     if (req.socket) req.socket.setNoDelay(true);
-    state.mjpegClients.add(res);
+    room.mjpegClients.add(res);
 
-    if (state.mjpegFrame && (now - state.mjpegSeenAt) < MJPEG_TIMEOUT_MS) {
-      writeMjpegFrameToClient(res, state.mjpegFrame);
+    if (room.mjpegFrame && (now - room.mjpegSeenAt) < MJPEG_TIMEOUT_MS) {
+      writeMjpegFrameToClient(res, room.mjpegFrame);
     }
 
     req.on('close', () => {
-      state.mjpegClients.delete(res);
+      room.mjpegClients.delete(res);
     });
     return;
   }
 
   if (req.method === 'GET' && pathname === '/api/stream/frame.jpg') {
-    if (!state.mjpegFrame || (now - state.mjpegSeenAt) >= MJPEG_TIMEOUT_MS) {
+    if (!room.mjpegFrame || (now - room.mjpegSeenAt) >= MJPEG_TIMEOUT_MS) {
       res.writeHead(204);
       res.end();
       return;
@@ -410,9 +438,9 @@ const server = http.createServer(async (req, res) => {
     setCorsHeaders(res);
     res.writeHead(200, {
       'Content-Type': 'image/jpeg',
-      'Content-Length': state.mjpegFrame.length
+      'Content-Length': room.mjpegFrame.length
     });
-    res.end(state.mjpegFrame);
+    res.end(room.mjpegFrame);
     return;
   }
 
@@ -421,13 +449,13 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       if (!body.viewerId) return sendJson(res, 400, { error: 'viewerId required' });
-      state.viewerId = String(body.viewerId);
-      state.viewerSeenAt = now;
-      state.offer = null;
-      state.answer = null;
-      state.senderCandidates = [];
-      state.viewerCandidates = [];
-      sendJson(res, 200, { ok: true });
+      room.viewerId = String(body.viewerId);
+      room.viewerSeenAt = now;
+      room.offer = null;
+      room.answer = null;
+      room.senderCandidates = [];
+      room.viewerCandidates = [];
+      sendJson(res, 200, { ok: true, room: room.name });
     } catch {
       sendJson(res, 400, { error: 'invalid json' });
     }
@@ -437,28 +465,29 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && pathname === '/api/viewer/poll') {
     const viewerId = parsedUrl.searchParams.get('viewerId');
     const afterCandId = Number(parsedUrl.searchParams.get('afterCandId') || 0);
-    if (viewerId && (viewerId === state.viewerId || !state.viewerId)) {
-      state.viewerId = viewerId;
-      state.viewerSeenAt = now;
+    if (viewerId && (viewerId === room.viewerId || !room.viewerId)) {
+      room.viewerId = viewerId;
+      room.viewerSeenAt = now;
     }
 
-    const senderActive = Boolean(state.senderSessionId && (now - state.senderSeenAt) < TIMEOUT_MS);
-    const mjpegActive = Boolean(state.mjpegSessionId && (now - state.mjpegSeenAt) < MJPEG_TIMEOUT_MS);
-    const offer = senderActive && state.offer && state.offer.viewerId === viewerId ? state.offer : null;
+    const senderActive = Boolean(room.senderSessionId && (now - room.senderSeenAt) < TIMEOUT_MS);
+    const mjpegActive = Boolean(room.mjpegSessionId && (now - room.mjpegSeenAt) < MJPEG_TIMEOUT_MS);
+    const offer = senderActive && room.offer && room.offer.viewerId === viewerId ? room.offer : null;
     const candidates = senderActive
-      ? state.senderCandidates.filter((c) => c.viewerId === viewerId && c.id > afterCandId)
+      ? room.senderCandidates.filter((c) => c.viewerId === viewerId && c.id > afterCandId)
       : [];
 
     sendJson(res, 200, {
+      room: room.name,
       senderActive,
-      senderIp: senderActive ? state.senderIp : null,
+      senderIp: senderActive ? room.senderIp : null,
       offer,
       candidates,
       mjpegActive,
-      mjpegSessionId: mjpegActive ? state.mjpegSessionId : null,
-      mjpegSource: mjpegActive ? state.mjpegSource : null,
-      mjpegStats: mjpegActive ? { fps: state.mjpegFps, mbps: state.mjpegMbps } : null,
-      tunnelUrl: state.tunnelUrl
+      mjpegSessionId: mjpegActive ? room.mjpegSessionId : null,
+      mjpegSource: mjpegActive ? room.mjpegSource : null,
+      mjpegStats: mjpegActive ? { fps: room.mjpegFps, mbps: room.mjpegMbps } : null,
+      tunnelUrl: globalTunnelUrl
     });
     return;
   }
@@ -469,9 +498,9 @@ const server = http.createServer(async (req, res) => {
       if (!body.viewerId || !body.sessionId || !body.answer) {
         return sendJson(res, 400, { error: 'missing fields' });
       }
-      if (body.viewerId === state.viewerId) {
-        state.viewerSeenAt = now;
-        state.answer = {
+      if (body.viewerId === room.viewerId) {
+        room.viewerSeenAt = now;
+        room.answer = {
           viewerId: String(body.viewerId),
           sessionId: String(body.sessionId),
           type: body.answer.type,
@@ -488,12 +517,13 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/viewer/candidate') {
     try {
       const body = await readJsonBody(req);
-      if (body.viewerId === state.viewerId && body.candidate) {
-        state.viewerSeenAt = now;
-        const canRewrite = !isProxiedRequest(req) && isPrivateIp(state.serverLanIpForSender);
-        const serverIp = canRewrite ? state.serverLanIpForSender : null;
+      if (body.viewerId === room.viewerId && body.candidate) {
+        room.viewerSeenAt = now;
+        const canRewrite = !isProxiedRequest(req) && isPrivateIp(room.serverLanIpForSender);
+        const serverIp = canRewrite ? room.serverLanIpForSender : null;
         pushCandidate(
-          state.viewerCandidates,
+          room,
+          room.viewerCandidates,
           String(body.sessionId || ''),
           String(body.viewerId),
           body.candidate,
@@ -512,20 +542,21 @@ const server = http.createServer(async (req, res) => {
     const sessionId = parsedUrl.searchParams.get('sessionId');
     const afterCandId = Number(parsedUrl.searchParams.get('afterCandId') || 0);
     if (sessionId) {
-      state.senderSessionId = sessionId;
-      state.senderSeenAt = now;
-      recordSenderNetwork(req);
+      room.senderSessionId = sessionId;
+      room.senderSeenAt = now;
+      recordSenderNetwork(room, req);
     }
 
-    const viewerActive = Boolean(state.viewerId && (now - state.viewerSeenAt) < TIMEOUT_MS);
-    const answer = viewerActive && state.answer && state.answer.sessionId === sessionId ? state.answer : null;
+    const viewerActive = Boolean(room.viewerId && (now - room.viewerSeenAt) < TIMEOUT_MS);
+    const answer = viewerActive && room.answer && room.answer.sessionId === sessionId ? room.answer : null;
     const candidates = viewerActive
-      ? state.viewerCandidates.filter((c) => c.sessionId === sessionId && c.id > afterCandId)
+      ? room.viewerCandidates.filter((c) => c.sessionId === sessionId && c.id > afterCandId)
       : [];
 
     sendJson(res, 200, {
+      room: room.name,
       viewerActive,
-      viewerId: viewerActive ? state.viewerId : null,
+      viewerId: viewerActive ? room.viewerId : null,
       answer,
       candidates
     });
@@ -541,19 +572,19 @@ const server = http.createServer(async (req, res) => {
       const sid = String(body.sessionId);
       const vid = String(body.viewerId);
 
-      state.senderSessionId = sid;
-      state.senderSeenAt = now;
-      recordSenderNetwork(req);
+      room.senderSessionId = sid;
+      room.senderSeenAt = now;
+      recordSenderNetwork(room, req);
 
-      const isRemote = Boolean(body.remote) || isProxiedRequest(req) || !isPrivateIp(state.senderIp);
+      const isRemote = Boolean(body.remote) || isProxiedRequest(req) || !isPrivateIp(room.senderIp);
 
-      state.senderCandidates = state.senderCandidates.filter((c) => c.sessionId === sid && c.viewerId === vid);
-      state.viewerCandidates = state.viewerCandidates.filter((c) => c.sessionId === sid && c.viewerId === vid);
-      if (state.answer && (state.answer.sessionId !== sid || state.answer.viewerId !== vid)) {
-        state.answer = null;
+      room.senderCandidates = room.senderCandidates.filter((c) => c.sessionId === sid && c.viewerId === vid);
+      room.viewerCandidates = room.viewerCandidates.filter((c) => c.sessionId === sid && c.viewerId === vid);
+      if (room.answer && (room.answer.sessionId !== sid || room.answer.viewerId !== vid)) {
+        room.answer = null;
       }
 
-      state.offer = {
+      room.offer = {
         sessionId: sid,
         viewerId: vid,
         type: body.offer.type,
@@ -571,16 +602,17 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       if (body.sessionId && body.viewerId && body.candidate) {
-        state.senderSessionId = String(body.sessionId);
-        state.senderSeenAt = now;
-        recordSenderNetwork(req);
-        const canRewrite = !isProxiedRequest(req) && isPrivateIp(state.senderIp);
+        room.senderSessionId = String(body.sessionId);
+        room.senderSeenAt = now;
+        recordSenderNetwork(room, req);
+        const canRewrite = !isProxiedRequest(req) && isPrivateIp(room.senderIp);
         pushCandidate(
-          state.senderCandidates,
+          room,
+          room.senderCandidates,
           String(body.sessionId),
           String(body.viewerId),
           body.candidate,
-          canRewrite ? state.senderIp : null
+          canRewrite ? room.senderIp : null
         );
       }
       sendJson(res, 200, { ok: true });
@@ -593,13 +625,13 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/sender/stop') {
     try {
       const body = await readJsonBody(req);
-      if (!body.sessionId || body.sessionId === state.senderSessionId) {
-        state.senderSessionId = null;
-        state.senderSeenAt = 0;
-        state.offer = null;
-        state.answer = null;
-        state.senderCandidates = [];
-        state.viewerCandidates = [];
+      if (!body.sessionId || body.sessionId === room.senderSessionId) {
+        room.senderSessionId = null;
+        room.senderSeenAt = 0;
+        room.offer = null;
+        room.answer = null;
+        room.senderCandidates = [];
+        room.viewerCandidates = [];
       }
       sendJson(res, 200, { ok: true });
     } catch {
@@ -611,23 +643,30 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'not found' });
 });
 
+function encodeIpv4Base36(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  const num = (((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3]) >>> 0;
+  return num.toString(36);
+}
+
 server.listen(PORT, '0.0.0.0', () => {
   const ips = getLanIps();
+  const encodedIps = ips.slice(0, 2).map(encodeIpv4Base36).filter(Boolean);
+  const lanLink = encodedIps.length > 0
+    ? `lan://${encodedIps.join('.')}${PORT !== 8765 ? ':' + PORT.toString(36) : ''}`
+    : null;
   console.log('====================================================');
-  console.log('  LAN Screen Cast — Приёмник (Компак 2) запущен');
+  console.log('  LAN Screen Cast — Сервер запущен (порт ' + PORT + ')');
   console.log('====================================================');
-  console.log(`  Открыть просмотр на этом ПК: http://localhost:${PORT}`);
-  if (ips.length > 0) {
-    console.log('  Локальный адрес (LAN):');
-    for (const ip of ips) {
-      console.log(`    -> ${ip}:${PORT}`);
-    }
+  console.log(`  Открыть просмотр: http://localhost:${PORT}`);
+  if (lanLink) {
+    console.log(`  Автоссылка для локалки: ${lanLink}`);
   }
   if (ACCESS_KEY) {
-    console.log(`  Пароль доступа (для входа извне): ${ACCESS_KEY}`);
+    console.log('  Защита паролем (ACCESS_KEY): ВКЛЮЧЕНА');
   } else {
-    console.log('  Режим: локальная сеть (без пароля)');
+    console.log('  Защита паролем: отключена (локальный режим)');
   }
   console.log('====================================================');
-  console.log('  Нажмите Ctrl+C для выхода.');
 });
