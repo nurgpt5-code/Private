@@ -287,7 +287,7 @@
     <span class="status-text" id="topStatus">Ожидание трансляции</span>
     <span class="sep"></span>
     <span class="stats" id="statsText">—</span>
-    <a class="btn" id="openRemoteBtn" href="https://linkus-75us.onrender.com" style="display:none;text-decoration:none;color:#4ade80;border-color:rgba(34,197,94,0.35);">Извне ↗</a>
+    <a class="btn" id="switchModeBtn" href="https://linkus-75us.onrender.com" style="text-decoration:none;">Извне ↗</a>
     <button class="btn" id="fitBtn" title="Переключить масштаб">Вписать</button>
     <button class="btn" id="fsBtn" title="Полный экран (или двойной клик по видео)">На весь экран</button>
   </div>
@@ -371,7 +371,7 @@
     const topDot = document.getElementById('topDot');
     const topStatus = document.getElementById('topStatus');
     const statsText = document.getElementById('statsText');
-    const openRemoteBtn = document.getElementById('openRemoteBtn');
+    const switchModeBtn = document.getElementById('switchModeBtn');
     const fitBtn = document.getElementById('fitBtn');
     const fsBtn = document.getElementById('fsBtn');
     const stage = document.getElementById('stage');
@@ -387,7 +387,10 @@
 
     function applyPageBranding() {
       if (isLocalHost) {
-        openRemoteBtn.style.display = 'inline-block';
+        switchModeBtn.href = 'https://linkus-75us.onrender.com';
+        switchModeBtn.textContent = 'Извне ↗';
+        switchModeBtn.style.color = '#4ade80';
+        switchModeBtn.style.borderColor = 'rgba(34,197,94,0.35)';
         document.title = 'Локалка — LAN Screen Cast';
         modeTag.textContent = 'Локалка';
         waitTitle.textContent = 'Ожидание трансляции (Локалка)';
@@ -402,6 +405,10 @@
         const remoteUrl = currentRoom === 'default'
           ? location.origin
           : `${location.origin}/${currentRoom}`;
+        switchModeBtn.href = 'http://localhost:8765';
+        switchModeBtn.textContent = '← Локалка';
+        switchModeBtn.style.color = '#93c5fd';
+        switchModeBtn.style.borderColor = 'rgba(59,130,246,0.35)';
         document.title = 'Извне — Screen Cast';
         modeTag.textContent = 'Извне';
         modeTag.classList.add('remote');
